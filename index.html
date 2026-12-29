@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forex Scanner</title>
+<style>
+:root{--bg:#0f141a;--card:#18212b;--line:#2a3643;--text:#e6edf3;--mute:#8b9bab;--buy:#2fbf71;--sell:#ef5b5b;--accent:#4da3ff}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 12px}h2{font-size:16px;margin:0 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+label{display:block;color:var(--mute);font-size:12px}
+input,select{width:100%;margin-top:4px;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:14px}
+input[type=checkbox]{width:auto;margin-right:6px}
+button{padding:10px 14px;border:0;border-radius:6px;background:var(--accent);color:#06121f;font-weight:600;cursor:pointer}
+button.alt{background:var(--line);color:var(--text)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.pairs{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px}
+.pairs label{color:var(--text);font-size:13px}
+.scroll{overflow-x:auto;max-height:420px;overflow-y:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-size:12px;font-weight:500}
+.BUY,.pos{color:var(--buy);font-weight:600}.SELL,.neg{color:var(--sell);font-weight:600}.NEUTRAL{color:var(--mute)}
+#status{color:var(--mute)}
+canvas{width:100%;height:280px;display:block;margin:10px 0}
+tbody tr[data-p]{cursor:pointer}tr.sel{background:var(--line)}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}.stat b{display:block;font-size:20px}.stat span{color:var(--mute);font-size:12px}
+#stats{margin-bottom:14px}
+@media(max-width:640px){
+body{padding:10px}section{padding:10px}input{font-size:16px}
+button{flex:1 1 45%;min-height:44px}
+#stats{grid-template-columns:1fr 1fr}
+#live,#live tbody{display:block}#live{white-space:normal}
+thead.lv{display:none}
+#live tr{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);border-radius:8px;margin-bottom:8px;padding:6px}
+#live td{border:0;padding:3px 4px}
+#live td:nth-child(1){grid-column:1/3;font-size:17px;font-weight:700}
+#live td:nth-child(2){text-align:right;font-size:17px}
+#live td[colspan]{grid-column:1/-1;font-size:13px}
+#live td::before{display:block;color:var(--mute);font-size:11px;font-weight:400}
+#live td:nth-child(3)::before{content:"Close"}
+#live td:nth-child(4)::before{content:"EMA 9"}
+#live td:nth-child(5)::before{content:"EMA 21"}
+#live td:nth-child(6)::before{content:"RSI 7"}
+#live td:nth-child(7)::before{content:"Signals"}
+#live td:nth-child(8)::before{content:"W / L"}
+#live td:nth-child(9)::before{content:"Accuracy"}
+th,td{padding:6px 5px;font-size:12px}
+}
+</style>
+</head>
+<body>
+<h1>Forex Scanner: EMA 9/21 + RSI 7</h1>
+
+<section>
+  <div class="grid">
+    <label>OANDA practice API token<input id="token" type="password" autocomplete="off" placeholder="Paste token"></label>
+    <label>History window (hours)<input id="hours" type="number" min="1" max="168" value="12"></label>
+  </div>
+  <div class="row"><label><input type="checkbox" id="remember">Remember token on this device</label></div>
+  <div class="row">
+    <button id="start">Start scanner</button>
+    <button id="stop" class="alt">Stop</button>
+    <button id="testBuy" class="alt">Test BUY beep</button>
+    <button id="testSell" class="alt">Test SELL beep</button>
+  </div>
+  <div class="row" id="status">Stopped</div>
+</section>
+
+<div class="grid" id="stats"></div>
+
+<section>
+  <h2>Live signals (tap a pair for its chart)</h2>
+  <div class="scroll"><table><thead class="lv"><tr><th>Pair</th><th>Signal</th><th>Close</th><th>EMA 9</th><th>EMA 21</th><th>RSI 7</th><th>Signals</th><th>W / L</th><th>Accuracy</th></tr></thead><tbody id="live"><tr><td colspan="9">Press Start scanner.</td></tr></tbody></table></div>
+</section>
+
+<section>
+  <h2 id="chartTitle">Chart</h2>
+  <div class="NEUTRAL">Last 90 candles. Blue: EMA 9. Orange: EMA 21. Triangles: signals.</div>
+  <canvas id="chart" width="900" height="280"></canvas>
+</section>
+
+<section>
+  <h2>Signal history</h2>
+  <div class="scroll"><table><thead><tr><th>Candle closed</th><th>Pair</th><th>Signal</th><th>Entry</th><th>Next close</th><th>Result</th></tr></thead><tbody id="log"></tbody></table></div>
+</section>
+
+<script>
+const CUR=["EUR","GBP","AUD","NZD","USD","CAD","CHF","JPY"];
+const PAIRS=CUR.flatMap((a,i)=>CUR.slice(i+1).map(b=>a+"_"+b));
+const HOST="https://api-fxpractice.oanda.com";
+const $=id=>document.getElementById(id);
+const name=p=>p.replace("_","/");
+const dp=p=>p.includes("JPY")?3:5;
+
+/* ---------- indicators and rules ---------- */
+function ema(c,n){
+  const out=Array(c.length).fill(null);let sum=0,e=0;
+  for(let i=0;i<c.length;i++){
+    if(i<n){sum+=c[i];if(i===n-1)out[i]=e=sum/n}
+    else out[i]=e=(c[i]-e)*2/(n+1)+e;
+  }
+  return out;
+}
+function rsi(c,n){
+  const out=Array(c.length).fill(null);let g=0,l=0;
+  for(let i=1;i<c.length;i++){
+    const d=c[i]-c[i-1],up=Math.max(d,0),dn=Math.max(-d,0);
+    if(i<=n){g+=up/n;l+=dn/n}else{g=(g*(n-1)+up)/n;l=(l*(n-1)+dn)/n}
+    if(i>=n)out[i]=l===0?(g===0?50:100):100-100/(1+g/l);
+  }
+  return out;
+}
+/* k holds completed candles only, so a signal never changes after it appears. */
+function analyse(k){
+  const c=k.map(x=>x.c),fast=ema(c,9),slow=ema(c,21),r=rsi(c,7);
+  const sig=k.map((x,i)=>{
+    if(!i||slow[i]===null)return"NEUTRAL";
+    const prev=k[i-1];
+    if(fast[i]>slow[i]&&r[i]>55&&prev.c>prev.o&&x.c>fast[i])return"BUY";
+    if(fast[i]<slow[i]&&r[i]<45&&prev.c<prev.o&&x.c<fast[i])return"SELL";
+    return"NEUTRAL";
+  });
+  return{fast,slow,r,sig};
+}
+/* WIN if the next completed close moves the signal's way; a tie is a LOSS.
+   "net" repeats the test paying the bid/ask spread. */
+function evaluate(k,sig,fromMs){
+  const out=[];
+  for(let i=0;i<k.length;i++){
+    if(sig[i]==="NEUTRAL"||k[i].t+60000<fromMs)continue;
+    const a=k[i],b=k[i+1],buy=sig[i]==="BUY";
+    out.push({t:a.t+60000,side:sig[i],entry:a.c,next:b?b.c:null,
+      result:b?((buy?b.c>a.c:b.c<a.c)?"WIN":"LOSS"):"PENDING",
+      net:b?(buy?b.bc>a.ac:b.ac<a.bc):null});
+  }
+  return out;
+}
+function tally(t){
+  const done=t.filter(x=>x.result!=="PENDING"),wins=done.filter(x=>x.result==="WIN").length;
+  return{total:t.length,done:done.length,wins,losses:done.length-wins,
+    acc:done.length?(wins/done.length*100).toFixed(1)+"%":"-",
+    net:done.length?(done.filter(x=>x.net).length/done.length*100).toFixed(1)+"%":"-"};
+}
+
+/* ---------- OANDA ---------- */
+const parse=x=>({t:Number(x.time)*1000,o:+x.mid.o,h:+x.mid.h,l:+x.mid.l,c:+x.mid.c,bc:+x.bid.c,ac:+x.ask.c});
+async function api(pair,params,token){
+  const res=await fetch(`${HOST}/v3/instruments/${pair}/candles?${new URLSearchParams({granularity:"M1",price:"MBA",...params})}`,{headers:{Authorization:"Bearer "+token,"Accept-Datetime-Format":"UNIX"}});
+  if(!res.ok){
+    let msg="";try{msg=(await res.json()).errorMessage}catch(e){}
+    throw new Error(res.status===401?"Token rejected. Use a token from a practice account.":`OANDA error ${res.status}: ${msg}`);
+  }
+  return(await res.json()).candles;
+}
+/* First load pages through the window; later scans fetch only recent candles. */
+async function update(pair,fromMs,token){
+  let k=cache[pair]||[];
+  if(k.length&&Date.now()-k[k.length-1].t<6*3600000){
+    const fresh=(await api(pair,{count:500},token)).filter(x=>x.complete).map(parse);
+    if(fresh.length)k=k.filter(x=>x.t<fresh[0].t).concat(fresh);
+  }else{
+    k=[];let from=Math.floor(fromMs/1000),first=true;
+    for(let page=0;page<5;page++){
+      const got=await api(pair,{from,count:5000,includeFirst:first},token);
+      k.push(...got.filter(x=>x.complete).map(parse));
+      if(got.length<(first?5000:4999))break;
+      from=got[got.length-1].time;first=false;
+    }
+  }
+  return cache[pair]=k.filter(x=>x.t>=fromMs);
+}
+
+/* ---------- sound ---------- */
+let audio;
+function unlock(){audio=audio||new(window.AudioContext||window.webkitAudioContext)();audio.resume()}
+function beep(side,delay=0){
+  if(side!=="BUY"&&side!=="SELL")return;
+  (side==="BUY"?[660,990]:[520,330]).forEach((f,i)=>{
+    const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+delay+i*0.22;
+    o.frequency.value=f;g.gain.setValueAtTime(0.3,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
+    o.connect(g).connect(audio.destination);o.start(t);o.stop(t+0.2);
+  });
+}
+
+/* ---------- scanner ---------- */
+let cache={},data={},selected="EUR_USD",timer=null,run=0;const alerted=new Set();
+async function scan(id,token,hours){
+  try{
+    const from=Date.now()-(hours+72)*3600000,start=Date.now()-hours*3600000;
+    const queue=[...PAIRS],errors=[],next={};
+    await Promise.all(Array.from({length:6},async()=>{
+      while(queue.length&&id===run){
+        const p=queue.shift();
+        try{
+          const k=await update(p,from,token);
+          if(!k.length)throw new Error("No candles for "+name(p));
+          const a=analyse(k),i=k.length-1;
+          const fresh=Date.now()-(k[i].t+60000)<120000;
+          next[p]={k,...a,i,now:fresh?a.sig[i]:"NEUTRAL",trades:evaluate(k,a.sig,start)};
+        }catch(e){errors.push(e.message)}
+      }
+    }));
+    if(id!==run)return;
+    data=next;
+    const sides=new Set();
+    for(const p in data){
+      const d=data[p],key=p+d.k[d.i].t;
+      if(d.now!=="NEUTRAL"&&!alerted.has(key)){alerted.add(key);sides.add(d.now)}
+    }
+    [...sides].forEach((s,n)=>beep(s,n*0.6));
+    render(hours);
+    $("status").textContent=errors.length?`${errors.length} pair(s) failed: ${errors[0]}`:"Running. Updated "+new Date().toLocaleTimeString();
+  }catch(e){if(id===run)$("status").textContent=e.message}
+  /* next scan 3 seconds after the next minute closes */
+  if(id===run)timer=setTimeout(()=>scan(id,token,hours),60000-Date.now()%60000+3000);
+}
+
+/* ---------- display ---------- */
+function render(hours){
+  const all=[],rows=[];let bull=0,bear=0;
+  const order=[...PAIRS].sort((a,b)=>(data[b]&&data[b].now!=="NEUTRAL"?1:0)-(data[a]&&data[a].now!=="NEUTRAL"?1:0));
+  for(const p of order){
+    const d=data[p];
+    if(!d){rows.push(`<tr><td>${name(p)}</td><td colspan="8" class="neg">Data unavailable</td></tr>`);continue}
+    const i=d.i,n=dp(p),t=tally(d.trades),f=v=>v===null?"-":v.toFixed(n);
+    if(d.fast[i]>d.slow[i])bull++;else if(d.fast[i]<d.slow[i])bear++;
+    d.trades.forEach(x=>all.push({...x,p}));
+    rows.push(`<tr data-p="${p}" class="${p===selected?"sel":""}"><td>${name(p)}</td><td class="${d.now}">${d.now}</td><td>${f(d.k[i].c)}</td><td>${f(d.fast[i])}</td><td>${f(d.slow[i])}</td><td>${d.r[i]===null?"-":d.r[i].toFixed(1)}</td><td>${t.total}</td><td>${t.wins} / ${t.losses}</td><td>${t.acc}</td></tr>`);
+  }
+  $("live").innerHTML=rows.join("");
+  const t=tally(all),label=`Last ${hours}h`;
+  $("stats").innerHTML=[[t.total,label+" signals"],[t.wins+" / "+t.losses,"Wins / losses"],[t.acc,"Accuracy"],[t.net,"Accuracy after spread"],[bull,"Bullish pairs"],[bear,"Bearish pairs"]].map(([v,l])=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+  all.sort((a,b)=>b.t-a.t);
+  $("log").innerHTML=all.slice(0,500).map(x=>`<tr><td>${new Date(x.t).toLocaleString()}</td><td>${name(x.p)}</td><td class="${x.side}">${x.side}</td><td>${x.entry.toFixed(dp(x.p))}</td><td>${x.next===null?"-":x.next.toFixed(dp(x.p))}</td><td class="${x.result==="WIN"?"pos":x.result==="LOSS"?"neg":"NEUTRAL"}">${x.result}</td></tr>`).join("")||`<tr><td colspan="6">No signals in this window.</td></tr>`;
+  chart();
+}
+function chart(){
+  const c=$("chart"),g=c.getContext("2d"),d=data[selected];
+  c.width=c.clientWidth||900;c.height=280;g.clearRect(0,0,c.width,c.height);$("chartTitle").textContent="Chart: "+name(selected);
+  if(!d)return;
+  const a=Math.max(0,d.k.length-90),k=d.k.slice(a),w=c.width/90;
+  const hi=Math.max(...k.map(x=>x.h)),lo=Math.min(...k.map(x=>x.l));
+  const y=v=>260-(v-lo)/((hi-lo)||1)*240,x=i=>i*w+w/2;
+  k.forEach((b,i)=>{
+    g.strokeStyle=g.fillStyle=b.c>=b.o?"#2fbf71":"#ef5b5b";
+    g.beginPath();g.moveTo(x(i),y(b.h));g.lineTo(x(i),y(b.l));g.stroke();
+    g.fillRect(x(i)-w*0.3,y(Math.max(b.o,b.c)),w*0.6,Math.max(1,Math.abs(y(b.o)-y(b.c))));
+    const s=d.sig[a+i];if(s==="NEUTRAL")return;
+    const buy=s==="BUY",py=buy?y(b.l)+6:y(b.h)-6,h=buy?9:-9;
+    g.beginPath();g.moveTo(x(i),py);g.lineTo(x(i)-5,py+h);g.lineTo(x(i)+5,py+h);g.fill();
+  });
+  [[d.fast,"#4da3ff"],[d.slow,"#f2a93b"]].forEach(([v,col])=>{
+    g.strokeStyle=col;g.lineWidth=2;g.beginPath();let on=false;
+    k.forEach((b,i)=>{const q=v[a+i];if(q===null)return;g[on?"lineTo":"moveTo"](x(i),y(q));on=true});
+    g.stroke();g.lineWidth=1;
+  });
+}
+
+/* ---------- setup ---------- */
+try{const t=localStorage.getItem("oandaToken");if(t){$("token").value=t;$("remember").checked=true}}catch(e){}
+function save(){try{
+  if($("remember").checked)localStorage.setItem("oandaToken",$("token").value.trim());
+  else localStorage.removeItem("oandaToken");
+}catch(e){}}
+let lock=null,running=false;
+async function awake(){try{lock=await navigator.wakeLock.request("screen")}catch(e){}}
+document.addEventListener("visibilitychange",()=>{if(running&&document.visibilityState==="visible"){awake();unlock()}});
+function stop(){running=false;try{lock&&lock.release()}catch(e){}run++;clearTimeout(timer);$("status").textContent="Stopped"}
+$("start").onclick=()=>{
+  stop();
+  const token=$("token").value.trim(),hours=Number($("hours").value);
+  if(!token){$("status").textContent="Enter your OANDA practice API token.";return}
+  if(!(hours>=1&&hours<=168)){$("status").textContent="History window must be 1 to 168 hours.";return}
+  unlock();save();running=true;awake();cache={};data={};$("status").textContent="Loading 28 pairs…";scan(run,token,hours);
+};
+$("stop").onclick=stop;
+$("remember").onchange=save;
+$("testBuy").onclick=()=>{unlock();beep("BUY")};
+$("testSell").onclick=()=>{unlock();beep("SELL")};
+$("live").onclick=e=>{
+  const tr=e.target.closest("tr[data-p]");if(!tr)return;
+  selected=tr.dataset.p;
+  document.querySelectorAll("#live tr").forEach(r=>r.classList.toggle("sel",r===tr));
+  chart();$("chartTitle").scrollIntoView({behavior:"smooth"});
+};
+</script>
+</body>
+</html>
